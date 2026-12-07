@@ -363,6 +363,8 @@ fn taint_destructuring_array_element() {
         !findings.is_empty(),
         "const [a] = getSource(); sink(a) must report the taint flow"
     );
+    assert_eq!(findings[0].rule_id, "xss");
+    assert_eq!(findings[0].sink.function, "sink");
 }
 
 /// #59: renamed pair `const {token: t} = getSource(); sink(t)` — the value
@@ -404,6 +406,8 @@ fn taint_destructuring_rename_pair() {
         "const {{token: t}} = getSource(); sink(t) must report the taint flow \
          (the pair value `t` is the binding, not the key `token`)"
     );
+    assert_eq!(findings[0].rule_id, "xss");
+    assert_eq!(findings[0].sink.function, "sink");
 }
 
 /// #59: rest pattern `const {...rest} = getSource(); sink(rest)`.
@@ -443,6 +447,8 @@ fn taint_destructuring_rest() {
         !findings.is_empty(),
         "const {{...rest}} = getSource(); sink(rest) must report the taint flow"
     );
+    assert_eq!(findings[0].rule_id, "xss");
+    assert_eq!(findings[0].sink.function, "sink");
 }
 
 /// #59: nested object destructuring `const {a: {b}} = getSource(); sink(b)`.
@@ -483,6 +489,8 @@ fn taint_destructuring_nested() {
         "const {{a: {{b}}}} = getSource(); sink(b) must report the taint flow \
          (recursion reaches the nested leaf `b`)"
     );
+    assert_eq!(findings[0].rule_id, "xss");
+    assert_eq!(findings[0].sink.function, "sink");
 }
 
 /// #59: default value `const {token = 1} = getSource(); sink(token)` — the
@@ -525,6 +533,8 @@ fn taint_destructuring_default() {
         "const {{token = 1}} = getSource(); sink(token) must report the taint flow \
          (object_assignment_pattern binds the left shorthand `token`)"
     );
+    assert_eq!(findings[0].rule_id, "xss");
+    assert_eq!(findings[0].sink.function, "sink");
 }
 
 /// #59 fail-safe preservation: the HARD LESSON from #55 is that a pattern /
