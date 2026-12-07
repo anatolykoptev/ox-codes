@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.4](https://github.com/anatolykoptev/ox-codes/compare/v0.1.3...v0.1.4) (2026-12-07)
+
+
+### Fixed
+
+* **deps:** bump serde_json to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 ([#95](https://github.com/anatolykoptev/ox-codes/issues/95)) ([31fceec](https://github.com/anatolykoptev/ox-codes/commit/31fceec99b69c679345a4d45879c5dd79c2b5005))
+* **deps:** update tokio to 1.54.1 and hyper to 1.12.0 for cargo-deny ([#89](https://github.com/anatolykoptev/ox-codes/issues/89)) ([93411b0](https://github.com/anatolykoptev/ox-codes/commit/93411b020425ca5fde9a12e878f4c8d59d8dc025))
+
+
+### Documentation
+
+* bring repository documents up to the repo-standards set [skip ci] ([#87](https://github.com/anatolykoptev/ox-codes/issues/87)) ([8f2482e](https://github.com/anatolykoptev/ox-codes/commit/8f2482e784d630e711c6bb6c388d83d9a6597f14))
+* security and conduct contact to contact@oxfound.com ([#93](https://github.com/anatolykoptev/ox-codes/issues/93)) ([9c880a4](https://github.com/anatolykoptev/ox-codes/commit/9c880a4c8a5a7340052da7817a4088701640b0d9))
+
 ## [0.1.3](https://github.com/anatolykoptev/ox-codes/compare/v0.1.2...v0.1.3) (2026-07-24)
 
 
