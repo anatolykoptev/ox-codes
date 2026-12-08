@@ -144,7 +144,7 @@ pub struct RewriteResponse {
     /// for cross-endpoint consistency: same name, same shape, always serialized.
     pub files_truncated: bool,
     /// `true` if the rewrite loop stopped at the `max_results` match cap while
-    /// at least one candidate file (passing the glob/size filters) remained
+    /// at least one candidate file (passing the glob/language/size filters) remained
     /// unexamined. Conservative by design: the remaining file may or may not
     /// contain a match; the flag means files after the stop were not examined,
     /// so with `apply=true` the on-disk rewrite is partial. Distinct from
