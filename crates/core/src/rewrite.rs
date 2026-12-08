@@ -283,11 +283,30 @@ pub fn rewrite(input: RewriteInput) -> Result<RewriteResponse> {
     // pull, which we skipped by breaking). Probe one more pull: if the cap is
     // hit, `FilteredWalk::next` sets `truncated` internally and returns None;
     // we re-read `walk.truncated()`. If the walk naturally exhausts, truncated
-    // stays false — no false positive. Parity with the read path's probe.
-    if broke_early && input.max_files.is_some() && !files_truncated {
-        let _ = walk.next();
+    // stays false — no false positive. The same single pull also detects a
+    // candidate file left unexamined by the match cap (`matches_truncated`);
+    // it must run even when `max_files` is None. An already-true
+    // `files_truncated` itself proves a qualifying file was left unexamined,
+    // so no further pull is needed in that case. Parity with the read path's
+    // probe.
+    let mut unexamined_file = files_truncated;
+    if broke_early && !files_truncated {
+        // Look ahead past entries the rewrite loop would skip anyway (wrong
+        // language, over the byte cap): only a file it WOULD have examined
+        // counts as left unexamined, so a trailing README does not flag a
+        // complete rewrite as partial.
+        for (path, _rel, metadata) in walk.by_ref() {
+            if file_matches_lang(&path, &lang_name) && metadata.len() <= DEFAULT_MAX_FILE_BYTES {
+                unexamined_file = true;
+                break;
+            }
+        }
         files_truncated = walk.truncated();
+        // Both caps binding on the same file: the file-cap hit is itself a
+        // qualifying walk item left behind.
+        unexamined_file |= files_truncated;
     }
+    let matches_truncated = broke_early && unexamined_file;
 
     let total_files = files.len();
     Ok(RewriteResponse {
@@ -298,6 +317,7 @@ pub fn rewrite(input: RewriteInput) -> Result<RewriteResponse> {
         duration_ms: start.elapsed().as_millis() as u64,
         rejected,
         files_truncated,
+        matches_truncated,
     })
 }
 
@@ -1046,6 +1066,177 @@ mod tests {
             !result.files_truncated,
             "files_truncated must be false when the walk naturally exhausted at exactly the cap \
              (no qualifying file was skipped)"
+        );
+    }
+
+    // Mutation: leaving matches_truncated unset on the max_results break makes this fail by assertion.
+    #[test]
+    fn test_rewrite_matches_truncated_true_when_max_results_hit_before_all_files() {
+        let dir = TempDir::new().unwrap();
+        let original = "package main\nfunc f() {\nif err != nil { return err }\n}\n";
+        for i in 0..3u8 {
+            let name = format!("f{i:02}.go");
+            fs::write(dir.path().join(&name), original).unwrap();
+        }
+        let input = RewriteInput {
+            root: dir.path().to_string_lossy().into(),
+            pattern: "if $ERR != nil { return $ERR }".into(),
+            rewrite: "if $ERR != nil { return fmt.Errorf(\"wrap: %w\", $ERR) }".into(),
+            language: "go".into(),
+            max_results: 1,
+            file_glob: None,
+            exclude_glob: None,
+            apply: true,
+            max_files: None,
+        };
+        let result = rewrite(input).unwrap();
+
+        assert!(
+            result.matches_truncated,
+            "matches_truncated must be true when max_results stops the walk before all candidate files"
+        );
+        assert!(
+            !result.files_truncated,
+            "files_truncated must remain false when no file-count cap is configured"
+        );
+        assert_eq!(
+            result.files.len(),
+            1,
+            "only the file before the stop is rewritten"
+        );
+        assert!(result.files[0].file.contains("f00.go"));
+        let rewritten = fs::read_to_string(dir.path().join("f00.go")).unwrap();
+        assert!(rewritten.contains("fmt.Errorf"));
+        for name in ["f01.go", "f02.go"] {
+            let content = fs::read_to_string(dir.path().join(name)).unwrap();
+            assert_eq!(
+                content, original,
+                "left-over file {name} must be byte-unchanged on disk"
+            );
+        }
+    }
+
+    #[test]
+    fn test_rewrite_matches_truncated_false_when_cap_exactly_exhausts_walk() {
+        let dir = TempDir::new().unwrap();
+        for i in 0..3u8 {
+            let name = format!("f{i:02}.go");
+            fs::write(
+                dir.path().join(&name),
+                "package main\nfunc f() {\nif err != nil { return err }\n}\n",
+            )
+            .unwrap();
+        }
+        let input = RewriteInput {
+            root: dir.path().to_string_lossy().into(),
+            pattern: "if $ERR != nil { return $ERR }".into(),
+            rewrite: "if $ERR != nil { return fmt.Errorf(\"wrap: %w\", $ERR) }".into(),
+            language: "go".into(),
+            max_results: 3,
+            file_glob: None,
+            exclude_glob: None,
+            apply: true,
+            max_files: None,
+        };
+        let result = rewrite(input).unwrap();
+
+        assert!(
+            !result.matches_truncated,
+            "matches_truncated must be false when the match cap is reached on the walk's final file"
+        );
+        assert!(!result.files_truncated);
+        assert_eq!(result.files.len(), 3, "all files must be rewritten");
+        for i in 0..3u8 {
+            let name = format!("f{i:02}.go");
+            let content = fs::read_to_string(dir.path().join(&name)).unwrap();
+            assert!(
+                content.contains("fmt.Errorf"),
+                "file {name} must be rewritten"
+            );
+        }
+    }
+
+    #[test]
+    fn test_rewrite_matches_truncated_true_dry_run_when_max_results_hit_before_all_files() {
+        let dir = TempDir::new().unwrap();
+        let original = "package main\nfunc f() {\nif err != nil { return err }\n}\n";
+        for i in 0..3u8 {
+            let name = format!("f{i:02}.go");
+            fs::write(dir.path().join(&name), original).unwrap();
+        }
+        let input = RewriteInput {
+            root: dir.path().to_string_lossy().into(),
+            pattern: "if $ERR != nil { return $ERR }".into(),
+            rewrite: "if $ERR != nil { return fmt.Errorf(\"wrap: %w\", $ERR) }".into(),
+            language: "go".into(),
+            max_results: 1,
+            file_glob: None,
+            exclude_glob: None,
+            apply: false,
+            max_files: None,
+        };
+        let result = rewrite(input).unwrap();
+
+        assert!(
+            result.matches_truncated,
+            "dry-run must report the same match-cap truncation as apply"
+        );
+        assert!(!result.files_truncated);
+        assert_eq!(result.files.len(), 1);
+    }
+
+    // Mutation: dropping the language/size filter from the lookahead makes this fail by assertion.
+    #[test]
+    fn test_rewrite_matches_truncated_false_when_only_ineligible_files_remain() {
+        let dir = TempDir::new().unwrap();
+        let original = "package main\nfunc f() {\nif err != nil { return err }\n}\n";
+        fs::write(dir.path().join("a.go"), original).unwrap();
+        fs::write(dir.path().join("z_readme.md"), "not go\n").unwrap();
+        let input = RewriteInput {
+            root: dir.path().to_string_lossy().into(),
+            pattern: "if $ERR != nil { return $ERR }".into(),
+            rewrite: "if $ERR != nil { return fmt.Errorf(\"wrap: %w\", $ERR) }".into(),
+            language: "go".into(),
+            max_results: 1,
+            file_glob: None,
+            exclude_glob: None,
+            apply: true,
+            max_files: None,
+        };
+        let result = rewrite(input).unwrap();
+        assert_eq!(result.files.len(), 1);
+        assert!(
+            !result.matches_truncated,
+            "a trailing non-Go file is not an unexamined candidate"
+        );
+        assert!(!result.files_truncated);
+    }
+
+    // Mutation: not folding the file-cap hit into the lookahead makes this fail by assertion.
+    #[test]
+    fn test_rewrite_both_caps_binding_reports_both_flags() {
+        let dir = TempDir::new().unwrap();
+        let original = "package main\nfunc f() {\nif err != nil { return err }\n}\n";
+        for name in ["f00.go", "f01.go"] {
+            fs::write(dir.path().join(name), original).unwrap();
+        }
+        let input = RewriteInput {
+            root: dir.path().to_string_lossy().into(),
+            pattern: "if $ERR != nil { return $ERR }".into(),
+            rewrite: "if $ERR != nil { return fmt.Errorf(\"wrap: %w\", $ERR) }".into(),
+            language: "go".into(),
+            max_results: 1,
+            file_glob: None,
+            exclude_glob: None,
+            apply: true,
+            max_files: Some(1),
+        };
+        let result = rewrite(input).unwrap();
+        assert_eq!(result.files.len(), 1);
+        assert!(result.files_truncated, "file cap left f01.go behind");
+        assert!(
+            result.matches_truncated,
+            "the match cap also stopped the loop with a candidate left"
         );
     }
 
