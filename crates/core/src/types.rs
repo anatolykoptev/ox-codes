@@ -143,6 +143,13 @@ pub struct RewriteResponse {
     /// rewritten). Mirrors `DataflowResponse.files_truncated` on the read path
     /// for cross-endpoint consistency: same name, same shape, always serialized.
     pub files_truncated: bool,
+    /// `true` if the rewrite loop stopped at the `max_results` match cap while
+    /// at least one candidate file (passing the glob/size filters) remained
+    /// unexamined. Conservative by design: the remaining file may or may not
+    /// contain a match; the flag means files after the stop were not examined,
+    /// so with `apply=true` the on-disk rewrite is partial. Distinct from
+    /// `files_truncated`, which reports the file-count cap (`max_files`).
+    pub matches_truncated: bool,
 }
 
 #[derive(Debug, Serialize)]

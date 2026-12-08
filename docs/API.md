@@ -229,6 +229,8 @@ Structural search-and-replace using the same pattern grammar as `/search/structu
   "total_skipped": 1,
   "total_files": 1,
   "duration_ms": 45,
+  "files_truncated": false,
+  "matches_truncated": false,
   "rejected": [
     {
       "file": "pkg/util/broken.go",
@@ -252,6 +254,8 @@ Structural search-and-replace using the same pattern grammar as `/search/structu
 | `total_skipped` | int | Total edits skipped due to overlapping/nested ranges (omitted when 0) |
 | `total_files` | int | Number of files with at least one applied edit |
 | `duration_ms` | int | Wall-clock duration |
+| `files_truncated` | bool | `true` if the walk was cut short by `max_files`; files beyond that file-count cap were not examined or rewritten |
+| `matches_truncated` | bool | `true` if the rewrite stopped at the `max_results` match cap while at least one candidate file (passing the glob/size filters) remained unexamined. Conservative by design: that file may or may not contain a match; files after the stop were not examined, so an `apply=true` rewrite is partial |
 | `rejected` | array | Files whose post-edit re-parse invariant failed and were **NOT** persisted (omitted when empty). The batch continues past these so valid files still land. |
 | `rejected[].file` | string | File path (relative to root) |
 | `rejected[].reason` | string | Why the file was rejected (new ERROR/MISSING nodes introduced) |
