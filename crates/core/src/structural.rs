@@ -243,6 +243,9 @@ pub fn structural_search(input: StructuralSearchInput) -> Result<ExpandedSearchR
 
     let root = Path::new(&input.root);
     let mut all_matches: Vec<ExpandedMatch> = Vec::new();
+    let request_language_id = ox_langs::language_id(&lang_name);
+    let mut tsx_pattern: Option<(LangWrapper, Pattern)> = None;
+    let mut tsx_expand_lang = None;
 
     // Get tree-sitter language for expand (if needed).
     let ts_lang = if !matches!(input.expand, ExpandMode::None) {
@@ -272,9 +275,33 @@ pub fn structural_search(input: StructuralSearchInput) -> Result<ExpandedSearchR
             Err(_) => continue, // skip binary / unreadable files
         };
 
-        let ast: AstGrep<StrDoc<LangWrapper>> = AstGrep::new(&src, wrapper.clone());
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let use_tsx = request_language_id == Some("typescript")
+            && ox_langs::effective_language_id(&lang_name, ext) == Some("tsx");
+        let (file_wrapper, file_pattern) = if use_tsx {
+            let (tsx_wrapper, tsx_pattern_compiled) = match tsx_pattern.take() {
+                Some(cached) => cached,
+                None => {
+                    let Some(tsx_wrapper) = lang_wrapper("tsx") else {
+                        bail!("unsupported language: tsx");
+                    };
+                    let tsx_pattern_compiled =
+                        Pattern::try_new(&input.pattern, tsx_wrapper.clone()).map_err(|e| {
+                            anyhow::anyhow!("invalid pattern '{}': {e}", input.pattern)
+                        })?;
+                    (tsx_wrapper, tsx_pattern_compiled)
+                }
+            };
+            let selected = (tsx_wrapper.clone(), tsx_pattern_compiled.clone());
+            tsx_pattern = Some((tsx_wrapper, tsx_pattern_compiled));
+            selected
+        } else {
+            (wrapper.clone(), pattern.clone())
+        };
 
-        for node_match in ast.root().find_all(pattern.clone()) {
+        let ast: AstGrep<StrDoc<LangWrapper>> = AstGrep::new(&src, file_wrapper);
+
+        for node_match in ast.root().find_all(file_pattern.clone()) {
             // start_pos().line() is 0-based; convert to 1-based for output.
             let line = node_match.start_pos().line() + 1;
             // Only include the first line of multi-line matches for readability.
@@ -286,8 +313,18 @@ pub fn structural_search(input: StructuralSearchInput) -> Result<ExpandedSearchR
             // Compute byte offset for expand.
             let byte_pos = node_match.range().start;
 
-            // Optionally expand to enclosing symbol.
-            let expanded = if let Some(ref lang) = ts_lang {
+            // Optionally expand to enclosing symbol. Expansion parses the file
+            // again, so a JSX file needs the same per-file TSX grammar as the
+            // structural match itself.
+            let expand_lang = if use_tsx && ts_lang.is_some() {
+                if tsx_expand_lang.is_none() {
+                    tsx_expand_lang = ox_langs::get_language("tsx").map(|cfg| cfg.language);
+                }
+                tsx_expand_lang.clone().or_else(|| ts_lang.clone())
+            } else {
+                ts_lang.clone()
+            };
+            let expanded = if let Some(ref lang) = expand_lang {
                 let block = crate::expand::find_enclosing_symbol(
                     src.as_bytes(),
                     lang,
@@ -659,6 +696,92 @@ func other() {
         assert!(
             !result.matches.is_empty(),
             "language=tsx should match .jsx file, got: {:?}",
+            result.matches
+        );
+    }
+
+    // Mutation: building the grammar once from the request language (not per file) makes this fail by assertion.
+    #[test]
+    fn test_structural_typescript_request_parses_tsx_file_with_jsx() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("App.tsx"),
+            "const handler = () => {};\nconst App = () => <div onClick={handler}>hi</div>;\nconst afterJsx = computeValue();\n",
+        )
+        .unwrap();
+        let input = StructuralSearchInput {
+            root: dir.path().to_string_lossy().into(),
+            pattern: "const afterJsx = $$$".into(),
+            language: "typescript".into(),
+            max_results: 50,
+            file_glob: None,
+            exclude_glob: None,
+            expand: ExpandMode::default(),
+            max_tokens: None,
+            format: crate::types::Format::Plain,
+            max_files: Some(crate::walk::DEFAULT_FILE_COUNT_CAP),
+        };
+        let result = structural_search(input).unwrap();
+        assert!(
+            result.matches.iter().any(|m| m.file == "App.tsx"),
+            "language=typescript should parse .tsx with the JSX-aware grammar, got: {:?}",
+            result.matches
+        );
+    }
+
+    #[test]
+    fn test_structural_typescript_request_still_matches_plain_ts_file() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("App.tsx"),
+            "const App = () => <div>hi</div>;\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("util.ts"), "const answer = 42;\n").unwrap();
+        let input = StructuralSearchInput {
+            root: dir.path().to_string_lossy().into(),
+            pattern: "const answer = $$$".into(),
+            language: "typescript".into(),
+            max_results: 50,
+            file_glob: None,
+            exclude_glob: None,
+            expand: ExpandMode::default(),
+            max_tokens: None,
+            format: crate::types::Format::Plain,
+            max_files: Some(crate::walk::DEFAULT_FILE_COUNT_CAP),
+        };
+        let result = structural_search(input).unwrap();
+        assert!(
+            result.matches.iter().any(|m| m.file == "util.ts"),
+            "language=typescript should still match a plain .ts file, got: {:?}",
+            result.matches
+        );
+    }
+
+    #[test]
+    fn test_structural_js_request_parses_jsx_file_with_jsx() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("App.jsx"),
+            "const handler = () => {};\nconst App = () => <div onClick={handler}>hi</div>;\nconst afterJsx = computeValue();\n",
+        )
+        .unwrap();
+        let input = StructuralSearchInput {
+            root: dir.path().to_string_lossy().into(),
+            pattern: "const afterJsx = $$$".into(),
+            language: "js".into(),
+            max_results: 50,
+            file_glob: None,
+            exclude_glob: None,
+            expand: ExpandMode::default(),
+            max_tokens: None,
+            format: crate::types::Format::Plain,
+            max_files: Some(crate::walk::DEFAULT_FILE_COUNT_CAP),
+        };
+        let result = structural_search(input).unwrap();
+        assert!(
+            result.matches.iter().any(|m| m.file == "App.jsx"),
+            "language=js should parse .jsx with the JSX-aware grammar, got: {:?}",
             result.matches
         );
     }
