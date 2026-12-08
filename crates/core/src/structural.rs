@@ -245,7 +245,6 @@ pub fn structural_search(input: StructuralSearchInput) -> Result<ExpandedSearchR
     let mut all_matches: Vec<ExpandedMatch> = Vec::new();
     let request_language_id = ox_langs::language_id(&lang_name);
     let mut tsx_pattern: Option<(LangWrapper, Pattern)> = None;
-    let mut tsx_expand_lang = None;
 
     // Get tree-sitter language for expand (if needed).
     let ts_lang = if !matches!(input.expand, ExpandMode::None) {
@@ -299,6 +298,14 @@ pub fn structural_search(input: StructuralSearchInput) -> Result<ExpandedSearchR
             (wrapper.clone(), pattern.clone())
         };
 
+        // Expansion parses the file again, so it must use the grammar this
+        // file was matched with: take it from the selected wrapper itself (a
+        // JSX file's TSX grammar), not from a second registry lookup.
+        let file_ts_lang = if use_tsx && ts_lang.is_some() {
+            Some(file_wrapper.get_ts_language())
+        } else {
+            ts_lang.clone()
+        };
         let ast: AstGrep<StrDoc<LangWrapper>> = AstGrep::new(&src, file_wrapper);
 
         for node_match in ast.root().find_all(file_pattern.clone()) {
@@ -313,18 +320,8 @@ pub fn structural_search(input: StructuralSearchInput) -> Result<ExpandedSearchR
             // Compute byte offset for expand.
             let byte_pos = node_match.range().start;
 
-            // Optionally expand to enclosing symbol. Expansion parses the file
-            // again, so a JSX file needs the same per-file TSX grammar as the
-            // structural match itself.
-            let expand_lang = if use_tsx && ts_lang.is_some() {
-                if tsx_expand_lang.is_none() {
-                    tsx_expand_lang = ox_langs::get_language("tsx").map(|cfg| cfg.language);
-                }
-                tsx_expand_lang.clone().or_else(|| ts_lang.clone())
-            } else {
-                ts_lang.clone()
-            };
-            let expanded = if let Some(ref lang) = expand_lang {
+            // Optionally expand to enclosing symbol.
+            let expanded = if let Some(ref lang) = file_ts_lang {
                 let block = crate::expand::find_enclosing_symbol(
                     src.as_bytes(),
                     lang,
@@ -727,6 +724,37 @@ func other() {
             "language=typescript should parse .tsx with the JSX-aware grammar, got: {:?}",
             result.matches
         );
+    }
+
+    // Mutation: expanding with the request-language (non-JSX) grammar instead of the per-file TSX one makes this fail by assertion.
+    #[test]
+    fn test_structural_typescript_request_expands_enclosing_function_in_tsx_file() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("Page.tsx"),
+            "function Page() {\n  const view = <div onClick={() => {}}>hi</div>;\n  const afterJsx = computeValue();\n  return view;\n}\n",
+        )
+        .unwrap();
+        let input = StructuralSearchInput {
+            root: dir.path().to_string_lossy().into(),
+            pattern: "const afterJsx = $$$".into(),
+            language: "typescript".into(),
+            max_results: 50,
+            file_glob: None,
+            exclude_glob: None,
+            expand: ExpandMode::Function,
+            max_tokens: None,
+            format: crate::types::Format::Plain,
+            max_files: Some(crate::walk::DEFAULT_FILE_COUNT_CAP),
+        };
+        let result = structural_search(input).unwrap();
+        let block = result
+            .matches
+            .iter()
+            .find(|m| m.file == "Page.tsx")
+            .and_then(|m| m.expanded.as_ref())
+            .expect("the JSX file's match must expand to its enclosing function");
+        assert_eq!(block.symbol_name, "Page");
     }
 
     #[test]
