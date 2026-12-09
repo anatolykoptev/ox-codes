@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.5](https://github.com/anatolykoptev/ox-codes/compare/v0.1.4...v0.1.5) (2026-12-09)
+
+
+### Fixed
+
+* **rewrite:** surface the max_results match cap as matches_truncated ([#97](https://github.com/anatolykoptev/ox-codes/issues/97)) ([eb400ed](https://github.com/anatolykoptev/ox-codes/commit/eb400edc89d15fc7147b3395573d9145ce57ae1d))
+* **structural:** parse .tsx/.jsx files with the JSX grammar under language=typescript/js ([#96](https://github.com/anatolykoptev/ox-codes/issues/96)) ([5a4e16b](https://github.com/anatolykoptev/ox-codes/commit/5a4e16b9bcdca6d0d74889f0486682360c81348e))
+
+
+### Changed
+
+* **rewrite:** one eligibility predicate for the loop and the matches_truncated lookahead ([#100](https://github.com/anatolykoptev/ox-codes/issues/100)) ([780696d](https://github.com/anatolykoptev/ox-codes/commit/780696db8e67be742ce4aed9d77a169877a40ab3))
+
 ## [0.1.4](https://github.com/anatolykoptev/ox-codes/compare/v0.1.3...v0.1.4) (2026-12-07)
 
 
