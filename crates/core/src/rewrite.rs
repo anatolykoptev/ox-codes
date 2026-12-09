@@ -59,6 +59,22 @@ fn stripe_for(path: &Path) -> &'static Mutex<()> {
     &write_locks()[idx]
 }
 
+enum EntryEligibility {
+    WrongLanguage,
+    OverByteCap,
+    Eligible,
+}
+
+fn entry_eligibility(path: &Path, lang_name: &str, byte_len: u64) -> EntryEligibility {
+    if !file_matches_lang(path, lang_name) {
+        return EntryEligibility::WrongLanguage;
+    }
+    if byte_len > DEFAULT_MAX_FILE_BYTES {
+        return EntryEligibility::OverByteCap;
+    }
+    EntryEligibility::Eligible
+}
+
 pub fn rewrite(input: RewriteInput) -> Result<RewriteResponse> {
     let start = Instant::now();
 
@@ -120,24 +136,24 @@ pub fn rewrite(input: RewriteInput) -> Result<RewriteResponse> {
     // with the read path's `broke_early` handling.
     let mut broke_early = false;
     for (path, rel_path, metadata) in walk.by_ref() {
-        if !file_matches_lang(&path, &lang_name) {
-            continue;
-        }
-
-        // SURFACE the oversize skip: a file >20MB is NOT silently dropped
-        // (unlike the read endpoints). It is recorded in `rejected` with the
-        // oversize reason and skipped (never read, never mutated), so the
-        // caller sees exactly which files were left un-rewritten.
-        if metadata.len() > DEFAULT_MAX_FILE_BYTES {
-            rejected.push(crate::types::RewriteRejection {
-                file: rel_path,
-                reason: format!(
-                    "skipped: file exceeds {}MB byte cap ({} bytes)",
-                    DEFAULT_MAX_FILE_BYTES / (1024 * 1024),
-                    metadata.len()
-                ),
-            });
-            continue;
+        match entry_eligibility(&path, &lang_name, metadata.len()) {
+            EntryEligibility::WrongLanguage => continue,
+            // SURFACE the oversize skip: a file >20MB is NOT silently dropped
+            // (unlike the read endpoints). It is recorded in `rejected` with the
+            // oversize reason and skipped (never read, never mutated), so the
+            // caller sees exactly which files were left un-rewritten.
+            EntryEligibility::OverByteCap => {
+                rejected.push(crate::types::RewriteRejection {
+                    file: rel_path,
+                    reason: format!(
+                        "skipped: file exceeds {}MB byte cap ({} bytes)",
+                        DEFAULT_MAX_FILE_BYTES / (1024 * 1024),
+                        metadata.len()
+                    ),
+                });
+                continue;
+            }
+            EntryEligibility::Eligible => {}
         }
 
         // For apply=true, serialize the full read→compute→persist critical
@@ -296,7 +312,10 @@ pub fn rewrite(input: RewriteInput) -> Result<RewriteResponse> {
         // counts as left unexamined, so a trailing README does not flag a
         // complete rewrite as partial.
         for (path, _rel, metadata) in walk.by_ref() {
-            if file_matches_lang(&path, &lang_name) && metadata.len() <= DEFAULT_MAX_FILE_BYTES {
+            if matches!(
+                entry_eligibility(&path, &lang_name, metadata.len()),
+                EntryEligibility::Eligible
+            ) {
                 unexamined_file = true;
                 break;
             }
