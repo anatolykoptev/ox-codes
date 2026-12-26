@@ -338,12 +338,14 @@ fn walk_as_typescript_preserves_is_ts_secondary() {
     ts_parser.set_language(&ts_lang).unwrap();
 
     let mut ctx = super::WalkCtx {
+        go: Default::default(),
         sid: 0,
         finished: Vec::new(),
         is_svelte: false,
         is_ts_secondary: true, // pre-set — must survive the call
         ts_parser,
         span_offset: 0,
+        is_go: false,
         pending_refs: Vec::new(),
     };
     let mut stack: Vec<crate::types::Scope> = Vec::new();

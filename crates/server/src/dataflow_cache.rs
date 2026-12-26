@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use ox_core::weighted_cache::{WeightedEnvCache, parse_env_u64, resolve_env_u64};
-use ox_dataflow::{DataflowResponse, Finding};
+use ox_dataflow::{DataflowResponse, Finding, PackageVariable, PackageVariableReader};
 
 /// Default cap on the total cached response bytes.
 ///
@@ -199,6 +199,14 @@ fn estimate_response_bytes(resp: &DataflowResponse) -> usize {
     for f in &resp.findings {
         bytes += f.message.capacity() + f.file.capacity() + f.variable.capacity();
     }
+    if let Some(variables) = &resp.package_variables {
+        bytes += variables.capacity() * std::mem::size_of::<PackageVariable>();
+        for v in variables {
+            bytes += v.name.capacity() + v.file.capacity();
+            bytes += v.readers.capacity() * std::mem::size_of::<PackageVariableReader>();
+            bytes += v.readers.iter().map(|r| r.file.capacity()).sum::<usize>();
+        }
+    }
     bytes
 }
 
@@ -245,6 +253,8 @@ mod tests {
             files_truncated: false,
             duration_ms: 0,
             is_hit: false,
+            package_variables: None,
+            package_variables_truncated: false,
         })
     }
 

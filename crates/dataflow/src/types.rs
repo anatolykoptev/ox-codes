@@ -41,6 +41,11 @@ pub struct VarBinding {
     pub sid: Sid,
     pub def_site: Span,
     pub def_value: Option<ConstValue>,
+    /// A nonconstant initializer is still a store.
+    #[serde(skip)]
+    pub has_initializer: bool,
+    #[serde(skip)]
+    pub captured: bool,
     pub taint_tags: SmallVec<[TaintTag; 2]>,
     pub uses: Vec<Span>,
     pub is_param: bool,
@@ -73,6 +78,11 @@ pub struct Scope {
 #[derive(Debug, Clone, Serialize)]
 pub struct ScopeChain {
     pub scopes: Vec<Scope>,
+    #[serde(skip)]
+    pub is_go: bool,
+    /// Package-level evidence of a Go file. `None` for other languages and
+    /// for files with syntax errors, where name resolution is unreliable.
+    pub go_package: Option<crate::go_package::GoPackageFile>,
 }
 
 /// Finding severity.
@@ -147,6 +157,47 @@ pub struct DataflowResponse {
     /// mtime+len fingerprint + TTL staleness seam (#48).
     #[serde(default)]
     pub is_hit: bool,
+    /// Cross-file reads in Go and Python, plus Go package variables with
+    /// no observed read. Kept out of `total_findings`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_variables: Option<Vec<PackageVariable>>,
+    /// True when `package_variables` was capped or rests on incomplete
+    /// evidence (globs, early stop, unreadable or malformed files).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub package_variables_truncated: bool,
+}
+
+/// Evidence for a package or module variable. None of these states
+/// proves that a variable is unused. Declared in ranking order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageVariableStatus {
+    /// Another file reads it.
+    CrossFile,
+    /// No read seen in its package. Importers are not checked.
+    Unobserved,
+    /// No read seen, and the evidence is known to be incomplete.
+    Partial,
+}
+
+/// A Go package or Python module variable. Variables read only in their own file are omitted.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PackageVariable {
+    pub name: String,
+    pub file: String,
+    pub line: usize, // 1-indexed
+    /// Reads in the declaring file for Go. Python collects only external reads.
+    pub local_reads: usize,
+    /// The first few reads in other files, not an exhaustive list.
+    pub readers: Vec<PackageVariableReader>,
+    pub status: PackageVariableStatus,
+}
+
+/// A read of a package variable outside its declaring file.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PackageVariableReader {
+    pub file: String,
+    pub line: usize, // 1-indexed
 }
 
 fn default_max_results() -> usize {
@@ -173,6 +224,8 @@ mod tests {
                 end_line: 1,
             },
             def_value: None,
+            captured: false,
+            has_initializer: false,
             taint_tags: SmallVec::new(),
             uses: vec![],
             is_param: false,
@@ -193,6 +246,8 @@ mod tests {
             sid: 1,
             def_site: span,
             def_value: Some(ConstValue::Int(42)),
+            captured: false,
+            has_initializer: true,
             taint_tags: SmallVec::new(),
             uses: vec![span],
             is_param: false,
