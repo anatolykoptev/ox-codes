@@ -5,6 +5,9 @@ use tree_sitter::{Node, Parser, Query, QueryCursor, StreamingIterator};
 use crate::queries;
 use crate::types::{ConstValue, Scope, ScopeChain, ScopeKind, Span, VarBinding};
 
+mod go_refs;
+use go_refs::GoRefTracker;
+
 /// Walk a source file and build a scope chain with variable bindings.
 ///
 /// Delegates to [`walk_file_with_ext`] with an empty extension — callers that
@@ -22,6 +25,16 @@ pub fn walk_file(source: &[u8], lang_name: &str) -> Result<ScopeChain> {
 /// non-JSX `LANGUAGE_TYPESCRIPT`, which produces `ERROR` nodes on JSX and
 /// silently drops bindings/refs in or after JSX blocks.
 pub fn walk_file_with_ext(source: &[u8], lang_name: &str, file_ext: &str) -> Result<ScopeChain> {
+    walk_with_observer(source, lang_name, file_ext, |_| {})
+}
+
+/// Allow a directory analysis to collect evidence before the parsed tree is dropped.
+pub fn walk_with_observer(
+    source: &[u8],
+    lang_name: &str,
+    file_ext: &str,
+    observe: impl FnOnce(Node<'_>),
+) -> Result<ScopeChain> {
     let lq = queries::get_queries(lang_name)
         .with_context(|| format!("unsupported language: {lang_name}"))?;
     // For the TypeScript family, .tsx/.jsx files must use the JSX-aware TSX
@@ -100,20 +113,30 @@ pub fn walk_file_with_ext(source: &[u8], lang_name: &str, file_ext: &str) -> Res
         is_ts_secondary: false,
         ts_parser,
         span_offset: 0,
+        is_go: matches!(lang_name, "go" | "golang"),
+        go: GoRefTracker::default(),
         pending_refs: Vec::new(),
     };
+    observe(tree.root_node());
     let mut stack = vec![make_scope(ScopeKind::Module, tree.root_node(), 0)];
     walk_node(tree.root_node(), source, &compiled, &mut stack, &mut ctx);
     // Resolve deferred references (Svelte template refs processed before the
-    // <script> block's declarations entered scope) against the final scope
-    // stack. Only still-open (enclosing) scopes are searched, so refs to
+    // <script> block's declarations entered scope, Go function bodies placed
+    // above the package variable they use) against the final scope stack.
+    // Only still-open (enclosing) scopes are searched, so refs to
     // already-popped function-local bindings are NOT falsely resolved.
     resolve_pending_refs(&ctx.pending_refs, &mut stack);
+    let go_package = if ctx.is_go && !tree.root_node().has_error() {
+        ctx.go.finish(tree.root_node(), source, &stack[0])
+    } else {
+        None
+    };
     while let Some(s) = stack.pop() {
         ctx.finished.push(s);
     }
     Ok(ScopeChain {
         scopes: ctx.finished,
+        go_package,
     })
 }
 
@@ -206,14 +229,16 @@ struct WalkCtx {
     /// Byte offset to add to all spans during a secondary-parse walk.
     /// Equals child.start_byte() in the original Svelte source.
     span_offset: usize,
-    /// References whose target binding was not yet in scope when encountered
-    /// (Svelte template refs processed before the `<script>` block). Resolved
-    /// against the final scope stack after the walk completes.
+    is_go: bool,
+    /// Package-block references; fed only when `is_go`.
+    go: GoRefTracker,
+    /// References whose target binding was not yet in scope when encountered.
+    /// Resolved against the final scope stack after the walk completes.
     pending_refs: Vec<PendingRef>,
 }
 
 /// A reference deferred because its target wasn't in scope yet at the point
-/// the reference was walked (Svelte script-after-template ordering).
+/// the reference was walked (Go and Svelte).
 struct PendingRef {
     name: String,
     span: Span,
@@ -267,11 +292,39 @@ fn walk_node(
         }
     } else {
         // --- Non-Svelte (or secondary-parse TS) handling ---
-        let push = scope_kind_for(kind);
+        if ctx.is_go
+            && matches!(
+                kind,
+                "assignment_statement" | "var_spec" | "short_var_declaration"
+            )
+        {
+            ctx.go.enter(node);
+            walk_go_binding(node, src, q, stack, ctx);
+            ctx.go.leave();
+            return;
+        }
+        let push = match kind {
+            "block"
+            | "if_statement"
+            | "expression_switch_statement"
+            | "type_switch_statement"
+            | "expression_case"
+            | "type_case"
+            | "communication_case"
+            | "default_case"
+                if ctx.is_go =>
+            {
+                Some(ScopeKind::Block)
+            }
+            _ => scope_kind_for(kind),
+        };
         if let Some(sk) = push {
             stack.push(make_scope(sk, node, ctx.span_offset));
             if sk == ScopeKind::Function {
-                collect_params(node, src, &q.param, stack, &mut ctx.sid, ctx.span_offset);
+                collect_params(node, src, &q.param, stack, ctx);
+                if ctx.is_go {
+                    ctx.go.declare_params(node, src, stack.len());
+                }
             }
         }
         if is_decl_node(kind) {
@@ -302,17 +355,30 @@ fn walk_node(
         }
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
+            if ctx.is_go {
+                ctx.go.enter(node);
+            }
             loop {
+                if ctx.is_go {
+                    ctx.go.before_child(node, cursor.node(), src, stack.len());
+                }
                 walk_node(cursor.node(), src, q, stack, ctx);
                 if !cursor.goto_next_sibling() {
                     break;
                 }
+            }
+            if ctx.is_go {
+                ctx.go.leave();
             }
         }
         if push.is_some()
             && let Some(s) = stack.pop()
         {
             ctx.finished.push(s);
+        }
+        if ctx.is_go {
+            ctx.go.close_scope(stack.len());
+            ctx.go.declare(node, src, stack.len());
         }
         return;
     }
@@ -544,9 +610,8 @@ fn record_name_as_reference(
             return;
         }
     }
-    // Target not yet in scope — defer if we're in a Svelte context (the
-    // <script> block may not have been walked yet).
-    if ctx.is_svelte || ctx.is_ts_secondary {
+    // Target not yet in scope — its declaration may still follow.
+    if ctx.is_go || ctx.is_svelte || ctx.is_ts_secondary {
         ctx.pending_refs.push(PendingRef {
             name: name.to_string(),
             span,
@@ -572,11 +637,54 @@ fn scope_kind_for(kind: &str) -> Option<ScopeKind> {
     }
 }
 
+// Go evaluates the right side before binding new names. A plain identifier
+// on the left is a write. Indexes, receivers and compound updates also read.
+fn walk_go_binding(
+    node: Node,
+    src: &[u8],
+    q: &CompiledQueries,
+    stack: &mut Vec<Scope>,
+    ctx: &mut WalkCtx,
+) {
+    let assignment = node.kind() == "assignment_statement";
+    let compound = assignment
+        && node
+            .child_by_field_name("operator")
+            .is_some_and(|op| op.kind() != "=");
+    if let Some(left) = node.child_by_field_name("left") {
+        let mut cursor = left.walk();
+        for place in left.named_children(&mut cursor) {
+            if compound || place.kind() != "identifier" {
+                walk_node(place, src, q, stack, ctx);
+            }
+        }
+    }
+    if let Some(values) = node
+        .child_by_field_name("right")
+        .or_else(|| node.child_by_field_name("value"))
+    {
+        walk_node(values, src, q, stack, ctx);
+    }
+    if compound {
+        return;
+    }
+    let query = if assignment { &q.assign } else { &q.decl };
+    collect_bindings(
+        node,
+        src,
+        query,
+        stack,
+        &mut ctx.sid,
+        false,
+        ctx.span_offset,
+    );
+}
+
 fn is_decl_node(kind: &str) -> bool {
     matches!(
         kind,
-        // Go
-        "short_var_declaration" | "var_spec" | "var_declaration" | "assignment"
+        // Python
+        "assignment"
         // TypeScript / JavaScript (secondary parse of Svelte <script>)
         | "lexical_declaration" | "variable_declaration"
     )
@@ -585,8 +693,8 @@ fn is_decl_node(kind: &str) -> bool {
 fn is_assign_node(kind: &str) -> bool {
     matches!(
         kind,
-        // Go
-        "assignment_statement" | "augmented_assignment"
+        // Python
+        "augmented_assignment"
         // TypeScript / JavaScript
         | "assignment_expression" | "augmented_assignment_expression"
     )
@@ -665,30 +773,28 @@ fn new_binding(
     }
 }
 
-fn collect_params(
-    node: Node,
-    src: &[u8],
-    query: &Query,
-    stack: &mut [Scope],
-    sid: &mut u32,
-    offset: usize,
-) {
+fn collect_params(node: Node, src: &[u8], query: &Query, stack: &mut [Scope], ctx: &mut WalkCtx) {
     let Some(ni) = query.capture_index_for_name("name") else {
         return;
     };
     let mut qc = QueryCursor::new();
+    // A Go function owns only its immediate parameter, result and receiver
+    // lists. Parameters of nested functions must stay in their own scope.
+    if ctx.is_go {
+        qc.set_max_start_depth(Some(2));
+    }
     let mut matches = qc.matches(query, node, src);
     while let Some(m) = matches.next() {
         for cap in m.captures.iter().filter(|c| c.index == ni) {
-            *sid += 1;
+            ctx.sid += 1;
             if let Some(scope) = stack.last_mut() {
                 scope.vars.push(new_binding(
                     text_of(cap.node, src),
-                    *sid,
+                    ctx.sid,
                     cap.node,
                     None,
                     true,
-                    offset,
+                    ctx.span_offset,
                 ));
             }
         }
@@ -708,32 +814,78 @@ fn collect_bindings(
         return;
     };
     let vi = query.capture_index_for_name("value");
+    let Some(scope) = stack.last_mut() else {
+        return;
+    };
+    let first_new = scope.vars.len();
     let mut qc = QueryCursor::new();
+    // Match `node` itself only. Declarations nested in it (e.g. inside a
+    // closure on the right-hand side) are bound when the walk reaches them, in
+    // their own scope; binding them here too leaves a copy that is never read.
+    qc.set_max_start_depth(Some(0));
     let mut matches = qc.matches(query, node, src);
     while let Some(m) = matches.next() {
         let Some(nc) = m.captures.iter().find(|c| c.index == ni) else {
             continue;
         };
+        // `a, b := 1, 2` matches once per name/value combination: bind each
+        // name once.
+        let def_start = nc.node.start_byte() + offset;
+        if scope.vars[first_new..]
+            .iter()
+            .any(|v| v.def_site.start_byte == def_start)
+        {
+            continue;
+        }
+        let name = text_of(nc.node, src);
+        // An assignment doesn't introduce a variable in a new scope. Only
+        // split a known store on a straight-line overwrite in its own block.
+        // For an uninitialized var, keep the declaration for the first read.
+        if matches!(
+            node.kind(),
+            "assignment_statement" | "short_var_declaration"
+        ) {
+            let previous = scope.vars[..first_new]
+                .iter()
+                .rev()
+                .find(|v| v.name == name);
+            match previous {
+                None if node.kind() == "assignment_statement" => continue,
+                Some(v) if v.def_value.is_none() => continue,
+                _ => {}
+            }
+        }
         let val = vi
             .and_then(|i| m.captures.iter().find(|c| c.index == i))
-            .and_then(|vc| try_const(vc.node, src));
+            .and_then(|vc| paired_value(nc.node, vc.node))
+            .and_then(|v| try_const(v, src));
         *sid += 1;
-        if let Some(scope) = stack.last_mut() {
-            scope.vars.push(new_binding(
-                text_of(nc.node, src),
-                *sid,
-                nc.node,
-                val,
-                param,
-                offset,
-            ));
-        }
+        let binding = new_binding(name, *sid, nc.node, val, param, offset);
+        scope.vars.push(binding);
     }
+}
+
+/// Resolve the value assigned to `name`, given any captured `value` of the same
+/// declaration. In a Go `expression_list` values pair with names by position;
+/// `None` means the name has no value of its own (`a, b := f()`).
+fn paired_value<'t>(name: Node<'t>, value: Node<'t>) -> Option<Node<'t>> {
+    let Some(list) = value.parent().filter(|p| p.kind() == "expression_list") else {
+        return Some(value);
+    };
+    let position = std::iter::successors(name.prev_named_sibling(), Node::prev_named_sibling);
+    let index = position.filter(|n| !n.is_extra()).count();
+    let mut cursor = list.walk();
+    list.named_children(&mut cursor)
+        .filter(|n| !n.is_extra())
+        .nth(index)
 }
 
 fn record_reference(node: Node, src: &[u8], stack: &mut [Scope], ctx: &mut WalkCtx) {
     let name = text_of(node, src);
     let span = node_span(node, ctx.span_offset);
+    if ctx.is_go {
+        ctx.go.record(&name, span.start_line, stack);
+    }
     for scope in stack.iter_mut().rev() {
         if let Some(b) = scope.vars.iter_mut().rev().find(|v| v.name == name) {
             if b.def_site.start_byte != span.start_byte {
@@ -742,9 +894,8 @@ fn record_reference(node: Node, src: &[u8], stack: &mut [Scope], ctx: &mut WalkC
             return;
         }
     }
-    // Target not yet in scope — defer if we're in a Svelte context (the
-    // <script> block may not have been walked yet).
-    if ctx.is_svelte || ctx.is_ts_secondary {
+    // Target not yet in scope — its declaration may still follow.
+    if ctx.is_go || ctx.is_svelte || ctx.is_ts_secondary {
         ctx.pending_refs.push(PendingRef { name, span });
     }
 }

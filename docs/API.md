@@ -2,6 +2,8 @@
 
 All endpoints accept `Content-Type: application/json` and return `application/json` (or `text/plain` for `/health`).
 
+On Unix, set `OX_CODES_SOCKET` to an unused socket path in a directory accessible only to the caller (mode `0700`) to serve HTTP over a Unix socket. This disables the TCP listener. The caller owns cleanup after shutdown. If binding fails or the platform does not support Unix sockets, startup fails without falling back to TCP.
+
 Authoritative request/response types are in [`crates/core/src/types.rs`](../crates/core/src/types.rs) and [`crates/dataflow/src/types.rs`](../crates/dataflow/src/types.rs).
 
 ---
@@ -328,12 +330,16 @@ Static dataflow analysis: dead stores, unused variables, constant-value propagat
 }
 ```
 
+A `cross_file` entry identifies a static reference in the same Go package or through a resolved Python import. Python reports positive matches only and removes unused warnings for the exact definition. Go omits bindings read only in their declaring file. The Go statuses `unobserved` and `partial` never establish that a declaration is safe to delete. External consumers, dynamic imports and build variants can change the picture.
+
 Finding `kind` values: `dead_store`, `unused_variable`, `constant_value`, `uninitialized_var`, `unreachable_code`.
 
 Finding `severity` values: `error`, `warning`, `info`.
 
 | Field | Type | Description |
 |---|---|---|
+| `package_variables` | array | Up to 64 Go package or Python module bindings, each with `file`, `line`, `name`, `status` and up to three example `readers` with a file and line. Go also counts `local_reads`. |
+| `package_variables_truncated` | bool | Set when filtering, walk limits, parse failures or the response cap restrict the evidence. |
 | `findings` | array | Findings (capped at `max_results`) |
 | `total_findings` | int | Total findings before truncation |
 | `files_analyzed` | int | Number of files actually analyzed |
