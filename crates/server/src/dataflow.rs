@@ -451,6 +451,28 @@ mod tests {
     }
 
     #[test]
+    fn python_reexport_store_preserves_source_warning() {
+        let dir = tempdir().unwrap();
+        for (file, src) in [
+            ("settings.py", "shared = 1\n"),
+            ("facade.py", "from settings import shared as value\n"),
+            (
+                "use.py",
+                "import settings\nsettings.shared = 2\nimport facade\nprint(facade.value)\n",
+            ),
+        ] {
+            std::fs::write(dir.path().join(file), src).unwrap();
+        }
+        let mut input = go_input(dir.path());
+        input.language = "python".into();
+        let result = analyze_directory(input, &DataflowCache::new()).unwrap();
+        assert!(result.findings.iter().any(|f| f.file == "settings.py"
+            && f.variable == "shared"
+            && matches!(f.kind, FindingKind::UnusedVariable | FindingKind::DeadStore)));
+        assert!(result.package_variables.unwrap().is_empty());
+    }
+
+    #[test]
     fn python_same_line_rebinding_preserves_the_first_warning() {
         let dir = tempdir().unwrap();
         std::fs::write(dir.path().join("settings.py"), "shared = 1; shared = 2\n").unwrap();

@@ -118,10 +118,7 @@ impl PythonReads {
                 let Some(key) = self.attribute_key(candidate, reader) else {
                     continue;
                 };
-                if stores.contains(&key) {
-                    continue;
-                }
-                let Some(binding) = self.resolve(key) else {
+                let Some(binding) = self.resolve(key, &stores) else {
                     continue;
                 };
                 if &binding.0 == reader {
@@ -164,17 +161,23 @@ impl PythonReads {
 
     fn resolve(
         &self,
-        (mut path, mut name): (String, String),
+        mut key: (String, String),
+        stores: &BTreeSet<(String, String)>,
     ) -> Option<(String, usize, usize, String)> {
         for _ in 0..MAX_REEXPORTS {
+            // Any overwritten link makes this path unreliable. A different
+            // alias may still reach the original through an independent path.
+            if stores.contains(&key) {
+                return None;
+            }
+            let (path, name) = key;
             let file = self.module_file(&path)?;
             match self.files.get(&file)?.exports.get(&name)? {
                 // A submodule of the same name may replace the variable.
                 Kind::Var(..) if self.module_exists(&join(&path, &name)) => return None,
                 Kind::Var(line, byte) => return Some((file, *line, *byte, name)),
                 Kind::Import(Target::Member(module, original)) => {
-                    path = self.locate(module, &file)?;
-                    name = original.clone();
+                    key = (self.locate(module, &file)?, original.clone());
                 }
                 _ => return None,
             }
@@ -911,6 +914,53 @@ mod tests {
             ]);
             assert_eq!(got.len(), count, "{name}");
         }
+    }
+
+    #[test]
+    fn reexport_chain_checks_each_attribute_in_the_reader() {
+        let original = ("settings.py", "X = 1");
+        let middle = ("middle.py", "from settings import X as Y");
+        let facade = ("facade.py", "from middle import Y as Z");
+        for write in [
+            "import settings as cfg\ncfg.X = 2",
+            "import middle as cfg\ncfg.Y = 2",
+            "if flag:\n    import middle as cfg\n    cfg.Y = 2",
+        ] {
+            let src = format!("{write}\nimport facade\nprint(facade.Z)\n");
+            let got = reads(&[
+                original,
+                middle,
+                facade,
+                ("use.py", &src),
+                ("independent.py", "import facade\nprint(facade.Z)"),
+            ]);
+            assert_eq!(got.len(), 1, "{write}: {got:?}");
+            let read = &got[0];
+            assert_eq!(
+                (
+                    read.file.as_str(),
+                    read.name.as_str(),
+                    read.start_byte,
+                    read.reader_file.as_str()
+                ),
+                ("settings.py", "X", 0, "independent.py")
+            );
+        }
+    }
+
+    #[test]
+    fn reexport_write_preserves_independent_source_access() {
+        let got = reads(&[
+            ("settings.py", "X = 1"),
+            ("middle.py", "from settings import X as Y"),
+            ("facade.py", "from middle import Y as Z"),
+            (
+                "use.py",
+                "import middle\nmiddle.Y = 2\nimport facade\nprint(facade.Z)\nimport settings\nprint(settings.X)",
+            ),
+        ]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].reader_line, 6);
     }
 
     /// Reader lines of `X`, bound on line 2 of `pkg/mod.py`.
