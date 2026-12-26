@@ -437,6 +437,20 @@ mod tests {
     }
 
     #[test]
+    fn python_conditional_store_preserves_warning() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.py"), "shared = 1\n").unwrap();
+        std::fs::write(dir.path().join("use.py"), "import settings\nif True:\n    import settings as cfg\n    cfg.shared = 2\nprint(settings.shared)\n").unwrap();
+        let mut input = go_input(dir.path());
+        input.language = "python".into();
+        let result = analyze_directory(input, &DataflowCache::new()).unwrap();
+        assert!(result.findings.iter().any(|f| f.file == "settings.py"
+            && f.variable == "shared"
+            && matches!(f.kind, FindingKind::UnusedVariable | FindingKind::DeadStore)));
+        assert!(result.package_variables.unwrap().is_empty());
+    }
+
+    #[test]
     fn python_same_line_rebinding_preserves_the_first_warning() {
         let dir = tempdir().unwrap();
         std::fs::write(dir.path().join("settings.py"), "shared = 1; shared = 2\n").unwrap();

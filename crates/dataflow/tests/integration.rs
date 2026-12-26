@@ -397,7 +397,20 @@ func f(xs []int) func() int {
 #[test]
 fn go_nonconstant_overwrite() {
     let src = "package p\nfunc f() int {\n x := first()\n x = second()\n return x\n}\n";
-    assert_eq!(go_unread(src), unread_at(&[("x", 3)]));
+    let chain = scope_walker::walk_file(src.as_bytes(), "go").unwrap();
+    let findings = analysis::analyze(&chain, "input.go");
+    assert_eq!(findings.len(), 1);
+    assert!(matches!(findings[0].kind, FindingKind::DeadStore));
+    assert_eq!(
+        (findings[0].variable.as_str(), findings[0].span.start_line),
+        ("x", 3)
+    );
+}
+
+#[test]
+fn go_captured_overwrite_is_seen_by_the_closure() {
+    let src = "package p\nfunc f() int {\n x := first()\n get := func() int { return x }\n x = second()\n return get()\n}\n";
+    assert!(go_unread(src).is_empty());
 }
 
 #[test]

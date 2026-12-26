@@ -18,7 +18,12 @@ pub fn dead_stores(chain: &ScopeChain, file: &str) -> Vec<Finding> {
             if var.is_param || var.is_read() || is_skip_name(&var.name) {
                 continue;
             }
-            if var.def_value.is_some() {
+            let stored = if chain.is_go {
+                var.has_initializer
+            } else {
+                var.def_value.is_some()
+            };
+            if stored {
                 findings.push(Finding {
                     kind: FindingKind::DeadStore,
                     severity: Severity::Warning,

@@ -49,10 +49,7 @@ fn occupied_socket_fails_without_tcp_fallback() {
     let path = std::env::temp_dir().join(format!("ox-codes-{}.sock", std::process::id()));
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "serve::occupied_socket_fails_without_tcp_fallback",
-        ])
+        .args(["--exact", std::thread::current().name().unwrap()])
         .env("OX_CODES_SOCKET_TEST_CHILD", "1")
         .env("OX_CODES_SOCKET", &path)
         .status();

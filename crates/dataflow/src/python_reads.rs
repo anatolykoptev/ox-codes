@@ -112,13 +112,19 @@ impl PythonReads {
             let stores: BTreeSet<_> = module
                 .stores
                 .iter()
-                .filter_map(|candidate| self.resolve(candidate, reader))
+                .filter_map(|candidate| self.attribute_key(candidate, reader))
                 .collect();
             for (candidate, &reader_line) in &module.reads {
-                let Some(binding) = self.resolve(candidate, reader) else {
+                let Some(key) = self.attribute_key(candidate, reader) else {
                     continue;
                 };
-                if &binding.0 == reader || stores.contains(&binding) {
+                if stores.contains(&key) {
+                    continue;
+                }
+                let Some(binding) = self.resolve(key) else {
+                    continue;
+                };
+                if &binding.0 == reader {
                     continue;
                 }
                 found
@@ -142,12 +148,9 @@ impl PythonReads {
             .collect()
     }
 
-    fn resolve(
-        &self,
-        candidate: &Candidate,
-        reader: &str,
-    ) -> Option<(String, usize, usize, String)> {
-        let mut path = self.locate(&candidate.module, reader)?;
+    // A write replaces the immediate module attribute, not its re-export source.
+    fn attribute_key(&self, candidate: &Candidate, reader: &str) -> Option<(String, String)> {
+        let path = self.locate(&candidate.module, reader)?;
         let mut step = path.as_str();
         for _ in 0..candidate.attr_steps {
             let (package, child) = step.rsplit_once('/').unwrap_or(("", step));
@@ -156,7 +159,13 @@ impl PythonReads {
             }
             step = package;
         }
-        let mut name = candidate.name.clone();
+        Some((path, candidate.name.clone()))
+    }
+
+    fn resolve(
+        &self,
+        (mut path, mut name): (String, String),
+    ) -> Option<(String, usize, usize, String)> {
         for _ in 0..MAX_REEXPORTS {
             let file = self.module_file(&path)?;
             match self.files.get(&file)?.exports.get(&name)? {
@@ -694,11 +703,13 @@ impl<'s, 't> Walker<'s, 't> {
         Some(ModRef::Repo(join(base, &path)))
     }
 
-    /// The import targets a name denotes, if it can denote nothing else.
+    /// Reads require an unambiguous import. A possible write through any
+    /// visible alias is enough to withhold evidence for that attribute.
     fn targets(&self, access: &Access) -> Option<BTreeSet<&Target>> {
         let name = &access.parts.first()?.0;
         let mut current = access.scope;
         let mut same_scope = true;
+        let mut possible = BTreeSet::new();
         loop {
             let scope = &self.scopes[current];
             if current != 0 && scope.globals.contains(name) {
@@ -707,11 +718,25 @@ impl<'s, 't> Walker<'s, 't> {
                 continue;
             }
             let visible = scope.kind != ScopeKind::Class || same_scope;
-            if visible && scope.bindings.contains_key(name) {
-                break;
+            if visible && let Some(bindings) = scope.bindings.get(name) {
+                if !access.store {
+                    break;
+                }
+                possible.extend(bindings.iter().filter_map(|b| match &b.kind {
+                    Kind::Import(target) => Some(target),
+                    _ => None,
+                }));
+                // Class bodies can fall back to a global before a local import
+                // runs, or when a conditional binding is skipped.
+                if scope.kind != ScopeKind::Class {
+                    return Some(possible);
+                }
             }
             same_scope &= scope.kind == ScopeKind::Inline;
-            current = scope.parent?;
+            let Some(parent) = scope.parent else {
+                return Some(possible);
+            };
+            current = parent;
         }
         let bindings = &self.scopes[current].bindings[name];
         let first = bindings.iter().map(|b| b.pos).min()?;
@@ -859,6 +884,33 @@ mod tests {
             ])
             .is_empty()
         );
+    }
+
+    #[test]
+    fn conditional_alias_writes_exclude_possible_sources() {
+        for src in [
+            "import settings\nif True:\n    import settings as cfg\n    cfg.X = 2\nprint(settings.X)\n",
+            "import settings\nimport settings as cfg\nif flag:\n    cfg = other\ncfg.X = 2\nprint(settings.X)\n",
+            "import settings\nimport settings as cfg\nclass C:\n    if flag:\n        import other as cfg\n    cfg.X = 2\nprint(settings.X)\n",
+        ] {
+            assert!(
+                reads(&[("settings.py", "X = 1"), ("use.py", src)]).is_empty(),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn facade_write_only_shadows_the_facade_attribute() {
+        for (name, count) in [("settings", 1), ("facade", 0)] {
+            let src = format!("import facade\nimport settings\nfacade.X = 2\nprint({name}.X)\n");
+            let got = reads(&[
+                ("settings.py", "X = 1"),
+                ("facade.py", "from settings import X"),
+                ("use.py", &src),
+            ]);
+            assert_eq!(got.len(), count, "{name}");
+        }
     }
 
     /// Reader lines of `X`, bound on line 2 of `pkg/mod.py`.

@@ -563,7 +563,7 @@ fn walk_svelte_each_start(
             if let Some(scope) = stack.last_mut() {
                 scope
                     .vars
-                    .push(new_binding(name, ctx.sid, param_node, None, true, 0));
+                    .push(new_binding(name, ctx.sid, param_node, true, 0));
             }
         }
     }
@@ -737,7 +737,7 @@ fn bind_func_name(node: Node, src: &[u8], stack: &mut [Scope], sid: &mut u32, of
             let target_idx = if stack.len() >= 2 { stack.len() - 2 } else { 0 };
             stack[target_idx]
                 .vars
-                .push(new_binding(name, *sid, child, None, false, offset));
+                .push(new_binding(name, *sid, child, false, offset));
             return;
         }
         if !cursor.goto_next_sibling() {
@@ -764,20 +764,14 @@ fn node_span(node: Node, offset: usize) -> Span {
     }
 }
 
-fn new_binding(
-    name: String,
-    sid: u32,
-    node: Node,
-    val: Option<ConstValue>,
-    param: bool,
-    offset: usize,
-) -> VarBinding {
+fn new_binding(name: String, sid: u32, node: Node, param: bool, offset: usize) -> VarBinding {
     VarBinding {
         name,
         sid,
         def_site: node_span(node, offset),
-        has_initializer: val.is_some(),
-        def_value: val,
+        has_initializer: false,
+        captured: false,
+        def_value: None,
         taint_tags: SmallVec::new(),
         uses: Vec::new(),
         is_param: param,
@@ -803,7 +797,6 @@ fn collect_params(node: Node, src: &[u8], query: &Query, stack: &mut [Scope], ct
                     text_of(cap.node, src),
                     ctx.sid,
                     cap.node,
-                    None,
                     true,
                     ctx.span_offset,
                 ));
@@ -862,18 +855,24 @@ fn collect_bindings(
                 .find(|v| v.name == name);
             match previous {
                 None if node.kind() == "assignment_statement" => continue,
-                Some(v) if !v.has_initializer => continue,
+                Some(v) if v.captured || !v.has_initializer => continue,
                 _ => {}
             }
         }
-        let val = vi
+        let value = vi
             .and_then(|i| m.captures.iter().find(|c| c.index == i))
-            .and_then(|vc| paired_value(nc.node, vc.node))
-            .and_then(|v| try_const(v, src));
+            .map(|vc| vc.node);
         *sid += 1;
-        let mut binding = new_binding(name, *sid, nc.node, val, param, offset);
-        binding.has_initializer |= node.child_by_field_name("value").is_some()
-            || node.child_by_field_name("right").is_some();
+        let mut binding = new_binding(name, *sid, nc.node, param, offset);
+        binding.has_initializer = value.is_some()
+            || matches!(
+                node.kind(),
+                "short_var_declaration" | "assignment_statement"
+            )
+            || (node.kind() == "var_spec" && node.child_by_field_name("value").is_some());
+        binding.def_value = value
+            .and_then(|v| paired_value(nc.node, v))
+            .and_then(|v| try_const(v, src));
         scope.vars.push(binding);
     }
 }
@@ -899,13 +898,16 @@ fn record_reference(node: Node, src: &[u8], stack: &mut [Scope], ctx: &mut WalkC
     if ctx.is_go {
         ctx.go.record(&name, span.start_line, stack);
     }
+    let mut crossed_function = false;
     for scope in stack.iter_mut().rev() {
         if let Some(b) = scope.vars.iter_mut().rev().find(|v| v.name == name) {
             if b.def_site.start_byte != span.start_byte {
+                b.captured |= ctx.is_go && crossed_function;
                 b.uses.push(span);
             }
             return;
         }
+        crossed_function |= scope.kind == ScopeKind::Function;
     }
     // Target not yet in scope — its declaration may still follow.
     if ctx.is_go || ctx.is_svelte || ctx.is_ts_secondary {

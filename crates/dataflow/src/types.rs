@@ -44,6 +44,8 @@ pub struct VarBinding {
     /// A nonconstant initializer is still a store.
     #[serde(skip)]
     pub has_initializer: bool,
+    #[serde(skip)]
+    pub captured: bool,
     pub taint_tags: SmallVec<[TaintTag; 2]>,
     pub uses: Vec<Span>,
     pub is_param: bool,
@@ -222,6 +224,7 @@ mod tests {
                 end_line: 1,
             },
             def_value: None,
+            captured: false,
             has_initializer: false,
             taint_tags: SmallVec::new(),
             uses: vec![],
@@ -243,6 +246,7 @@ mod tests {
             sid: 1,
             def_site: span,
             def_value: Some(ConstValue::Int(42)),
+            captured: false,
             has_initializer: true,
             taint_tags: SmallVec::new(),
             uses: vec![span],
