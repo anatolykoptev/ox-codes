@@ -18,6 +18,7 @@ pub struct Read {
     /// File and 1-based line of the variable's binding.
     pub file: String,
     pub line: usize,
+    pub start_byte: usize,
     /// File and 1-based line of the read.
     pub reader_file: String,
     pub reader_line: usize,
@@ -35,6 +36,7 @@ struct Module {
     opaque: bool,
     exports: HashMap<String, Kind>,
     reads: BTreeMap<Candidate, usize>,
+    stores: BTreeSet<Candidate>,
 }
 
 /// A slash-separated module path without its `.py` suffix.
@@ -68,7 +70,7 @@ enum Target {
 
 #[derive(Debug, Clone)]
 enum Kind {
-    Var(usize),
+    Var(usize, usize),
     Import(Target),
     Other,
 }
@@ -104,34 +106,47 @@ impl PythonReads {
     /// Resolves everything collected, sorted and with one entry per binding
     /// and reader file.
     pub fn finish(self) -> Vec<Read> {
-        let mut found: BTreeMap<(String, usize, String, String), usize> = BTreeMap::new();
+        let mut found = BTreeMap::new();
         for (reader, module) in &self.files {
+            // Aliases and relative imports can identify the same module.
+            let stores: BTreeSet<_> = module
+                .stores
+                .iter()
+                .filter_map(|candidate| self.resolve(candidate, reader))
+                .collect();
             for (candidate, &reader_line) in &module.reads {
-                let Some((file, line, name)) = self.resolve(candidate, reader) else {
+                let Some(binding) = self.resolve(candidate, reader) else {
                     continue;
                 };
-                if &file == reader {
+                if &binding.0 == reader || stores.contains(&binding) {
                     continue;
                 }
                 found
-                    .entry((file, line, name, reader.clone()))
-                    .and_modify(|l| *l = (*l).min(reader_line))
+                    .entry((binding, reader.clone()))
+                    .and_modify(|l: &mut usize| *l = (*l).min(reader_line))
                     .or_insert(reader_line);
             }
         }
         found
             .into_iter()
-            .map(|((file, line, name, reader_file), reader_line)| Read {
-                name,
-                file,
-                line,
-                reader_file,
-                reader_line,
-            })
+            .map(
+                |(((file, line, start_byte, name), reader_file), reader_line)| Read {
+                    name,
+                    file,
+                    line,
+                    start_byte,
+                    reader_file,
+                    reader_line,
+                },
+            )
             .collect()
     }
 
-    fn resolve(&self, candidate: &Candidate, reader: &str) -> Option<(String, usize, String)> {
+    fn resolve(
+        &self,
+        candidate: &Candidate,
+        reader: &str,
+    ) -> Option<(String, usize, usize, String)> {
         let mut path = self.locate(&candidate.module, reader)?;
         let mut step = path.as_str();
         for _ in 0..candidate.attr_steps {
@@ -146,8 +161,8 @@ impl PythonReads {
             let file = self.module_file(&path)?;
             match self.files.get(&file)?.exports.get(&name)? {
                 // A submodule of the same name may replace the variable.
-                Kind::Var(_) if self.module_exists(&join(&path, &name)) => return None,
-                Kind::Var(line) => return Some((file, *line, name)),
+                Kind::Var(..) if self.module_exists(&join(&path, &name)) => return None,
+                Kind::Var(line, byte) => return Some((file, *line, *byte, name)),
                 Kind::Import(Target::Member(module, original)) => {
                     path = self.locate(module, &file)?;
                     name = original.clone();
@@ -537,7 +552,7 @@ impl<'s, 't> Walker<'s, 't> {
         match node.kind() {
             "identifier" => {
                 let kind = if var {
-                    Kind::Var(line(node))
+                    Kind::Var(line(node), node.start_byte())
                 } else {
                     Kind::Other
                 };
@@ -706,7 +721,7 @@ impl<'s, 't> Walker<'s, 't> {
         let targets = bindings
             .iter()
             .map(|b| match &b.kind {
-                Kind::Import(target) => Some(target),
+                Kind::Import(target) if !b.conditional => Some(target),
                 _ => None,
             })
             .collect::<Option<BTreeSet<_>>>()?;
@@ -733,8 +748,6 @@ impl<'s, 't> Walker<'s, 't> {
                 }
             }
         }
-        // After `mod.X = v` this file may be reading its own value back.
-        reads.retain(|candidate, _| !stores.contains(candidate));
 
         let star = self.last_star;
         let exports = std::mem::take(&mut self.scopes[0].bindings)
@@ -744,6 +757,7 @@ impl<'s, 't> Walker<'s, 't> {
         Module {
             opaque: star.is_some(),
             exports,
+            stores,
             reads,
         }
     }
@@ -758,7 +772,7 @@ fn final_binding(mut bindings: Vec<Binding>, star: Option<usize>) -> Kind {
     }
     let mut last = None;
     for binding in bindings {
-        last = Some(if binding.conditional && last.is_some() {
+        last = Some(if binding.conditional {
             Kind::Other
         } else {
             binding.kind
@@ -826,6 +840,25 @@ mod tests {
             reads.collect(file, tree.root_node(), src.as_bytes());
         }
         reads.finish()
+    }
+
+    #[test]
+    fn aliased_overwrite_is_not_an_external_read() {
+        let src = "from . import mod\nimport pkg.mod as m\nmod.X = 2\nprint(m.X)\n";
+        assert!(reader_lines(src).is_empty());
+    }
+
+    #[test]
+    fn conditional_class_import_is_ambiguous() {
+        let src = "from settings import X\nclass C:\n    if flag:\n        from other import X\n    value = X\n";
+        assert!(
+            reads(&[
+                ("settings.py", "X = 1"),
+                ("other.py", "X = 2"),
+                ("use.py", src)
+            ])
+            .is_empty()
+        );
     }
 
     /// Reader lines of `X`, bound on line 2 of `pkg/mod.py`.

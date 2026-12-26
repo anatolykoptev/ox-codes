@@ -113,7 +113,7 @@ pub fn walk_with_observer(
         is_ts_secondary: false,
         ts_parser,
         span_offset: 0,
-        is_go: matches!(lang_name, "go" | "golang"),
+        is_go: effective_id == Some("go"),
         go: GoRefTracker::default(),
         pending_refs: Vec::new(),
     };
@@ -136,6 +136,7 @@ pub fn walk_with_observer(
     }
     Ok(ScopeChain {
         scopes: ctx.finished,
+        is_go: ctx.is_go,
         go_package,
     })
 }
@@ -659,13 +660,22 @@ fn walk_go_binding(
             }
         }
     }
+    if let Some(ty) = node.child_by_field_name("type") {
+        walk_node(ty, src, q, stack, ctx);
+    }
     if let Some(values) = node
         .child_by_field_name("right")
         .or_else(|| node.child_by_field_name("value"))
     {
         walk_node(values, src, q, stack, ctx);
     }
-    if compound {
+    // The update feeds the following iteration, which the lexical walk
+    // does not revisit. Keep its reads without splitting the loop binding.
+    if compound
+        || node.parent().is_some_and(|p| {
+            p.kind() == "for_clause" && p.child_by_field_name("update") == Some(node)
+        })
+    {
         return;
     }
     let query = if assignment { &q.assign } else { &q.decl };
@@ -766,6 +776,7 @@ fn new_binding(
         name,
         sid,
         def_site: node_span(node, offset),
+        has_initializer: val.is_some(),
         def_value: val,
         taint_tags: SmallVec::new(),
         uses: Vec::new(),
@@ -851,7 +862,7 @@ fn collect_bindings(
                 .find(|v| v.name == name);
             match previous {
                 None if node.kind() == "assignment_statement" => continue,
-                Some(v) if v.def_value.is_none() => continue,
+                Some(v) if !v.has_initializer => continue,
                 _ => {}
             }
         }
@@ -860,7 +871,9 @@ fn collect_bindings(
             .and_then(|vc| paired_value(nc.node, vc.node))
             .and_then(|v| try_const(v, src));
         *sid += 1;
-        let binding = new_binding(name, *sid, nc.node, val, param, offset);
+        let mut binding = new_binding(name, *sid, nc.node, val, param, offset);
+        binding.has_initializer |= node.child_by_field_name("value").is_some()
+            || node.child_by_field_name("right").is_some();
         scope.vars.push(binding);
     }
 }

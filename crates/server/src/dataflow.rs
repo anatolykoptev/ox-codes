@@ -294,7 +294,7 @@ fn resolve_python(
     let mut by_binding = BTreeMap::new();
     for r in &reads {
         let readers = by_binding
-            .entry((r.file.as_str(), r.line, r.name.as_str()))
+            .entry((r.file.as_str(), r.line, r.start_byte, r.name.as_str()))
             .or_insert_with(Vec::new);
         if readers.len() < MAX_READER_EXAMPLES {
             readers.push(PackageVariableReader {
@@ -305,14 +305,19 @@ fn resolve_python(
     }
     findings.retain(|f| {
         !matches!(f.kind, FindingKind::UnusedVariable | FindingKind::DeadStore)
-            || !by_binding.contains_key(&(f.file.as_str(), f.span.start_line, f.variable.as_str()))
+            || !by_binding.contains_key(&(
+                f.file.as_str(),
+                f.span.start_line,
+                f.span.start_byte,
+                f.variable.as_str(),
+            ))
     });
     let cap = limit.min(MAX_PACKAGE_VARIABLES);
     let truncated = by_binding.len() > cap;
     let vars = by_binding
         .into_iter()
         .take(cap)
-        .map(|((file, line, name), readers)| PackageVariable {
+        .map(|((file, line, _byte, name), readers)| PackageVariable {
             file: file.into(),
             line,
             name: name.into(),
@@ -429,6 +434,42 @@ mod tests {
         let result = run();
         assert!(result.package_variables.as_ref().unwrap().is_empty());
         assert!(warnings(&result).contains(&1));
+    }
+
+    #[test]
+    fn python_same_line_rebinding_preserves_the_first_warning() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.py"), "shared = 1; shared = 2\n").unwrap();
+        std::fs::write(
+            dir.path().join("use.py"),
+            "from settings import shared\nprint(shared)\n",
+        )
+        .unwrap();
+        let mut input = go_input(dir.path());
+        input.language = "python".into();
+        let result = analyze_directory(input, &DataflowCache::new()).unwrap();
+        let unread: Vec<_> = result
+            .findings
+            .iter()
+            .filter(|f| {
+                f.variable == "shared"
+                    && matches!(f.kind, FindingKind::UnusedVariable | FindingKind::DeadStore)
+            })
+            .map(|f| f.span.start_byte)
+            .collect();
+        assert!(
+            !unread.is_empty() && unread.iter().all(|&b| b == 0),
+            "{unread:?}"
+        );
+    }
+
+    #[test]
+    fn go_array_length_is_a_package_reference() {
+        let response = analyze_go(&[
+            ("a.go", "package p\nvar shared [8]byte\n"),
+            ("b.go", "package p\nvar buffer [len(shared)]byte\n"),
+        ]);
+        assert_eq!(go_variable(&response, "shared"), ["a.go CrossFile b.go:2"]);
     }
 
     #[test]

@@ -41,6 +41,9 @@ pub struct VarBinding {
     pub sid: Sid,
     pub def_site: Span,
     pub def_value: Option<ConstValue>,
+    /// A nonconstant initializer is still a store.
+    #[serde(skip)]
+    pub has_initializer: bool,
     pub taint_tags: SmallVec<[TaintTag; 2]>,
     pub uses: Vec<Span>,
     pub is_param: bool,
@@ -73,6 +76,8 @@ pub struct Scope {
 #[derive(Debug, Clone, Serialize)]
 pub struct ScopeChain {
     pub scopes: Vec<Scope>,
+    #[serde(skip)]
+    pub is_go: bool,
     /// Package-level evidence of a Go file. `None` for other languages and
     /// for files with syntax errors, where name resolution is unreliable.
     pub go_package: Option<crate::go_package::GoPackageFile>,
@@ -217,6 +222,7 @@ mod tests {
                 end_line: 1,
             },
             def_value: None,
+            has_initializer: false,
             taint_tags: SmallVec::new(),
             uses: vec![],
             is_param: false,
@@ -237,6 +243,7 @@ mod tests {
             sid: 1,
             def_site: span,
             def_value: Some(ConstValue::Int(42)),
+            has_initializer: true,
             taint_tags: SmallVec::new(),
             uses: vec![span],
             is_param: false,

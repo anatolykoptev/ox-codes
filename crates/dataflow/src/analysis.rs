@@ -2,8 +2,8 @@ use crate::types::{Finding, FindingKind, Scope, ScopeChain, ScopeKind, Severity}
 
 // A Go package declaration may be read by another file or importer.
 // Keep the binding for reference resolution and constant reporting.
-fn scopes_for_usage<'a>(chain: &'a ScopeChain, file: &str) -> impl Iterator<Item = &'a Scope> {
-    let go = file.ends_with(".go");
+fn scopes_for_usage(chain: &ScopeChain) -> impl Iterator<Item = &Scope> {
+    let go = chain.is_go;
     chain
         .scopes
         .iter()
@@ -13,7 +13,7 @@ fn scopes_for_usage<'a>(chain: &'a ScopeChain, file: &str) -> impl Iterator<Item
 /// Find variables assigned a value but never read (dead stores).
 pub fn dead_stores(chain: &ScopeChain, file: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for scope in scopes_for_usage(chain, file) {
+    for scope in scopes_for_usage(chain) {
         for var in &scope.vars {
             if var.is_param || var.is_read() || is_skip_name(&var.name) {
                 continue;
@@ -36,7 +36,7 @@ pub fn dead_stores(chain: &ScopeChain, file: &str) -> Vec<Finding> {
 /// Find variables declared but never used at all.
 pub fn unused_vars(chain: &ScopeChain, file: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for scope in scopes_for_usage(chain, file) {
+    for scope in scopes_for_usage(chain) {
         for var in &scope.vars {
             if var.is_param || var.is_read() || is_skip_name(&var.name) {
                 continue;

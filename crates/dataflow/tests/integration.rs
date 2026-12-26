@@ -393,3 +393,25 @@ func f(xs []int) func() int {
 "#;
     assert_eq!(go_unread(src), unread_at(&[("assigned", 5)]));
 }
+
+#[test]
+fn go_nonconstant_overwrite() {
+    let src = "package p\nfunc f() int {\n x := first()\n x = second()\n return x\n}\n";
+    assert_eq!(go_unread(src), unread_at(&[("x", 3)]));
+}
+
+#[test]
+fn go_for_update_is_not_a_new_unread_store() {
+    let src = "package p\nfunc f() { for i := 0; i < 5; i = i+1 {} }\n";
+    assert!(go_unread(src).is_empty());
+}
+
+#[test]
+fn go_package_binding_does_not_depend_on_filename() {
+    let chain = scope_walker::walk_file(b"package p\nvar shared = 1\n", "go").unwrap();
+    assert!(
+        !analysis::analyze(&chain, "stdin")
+            .iter()
+            .any(|f| { matches!(f.kind, FindingKind::UnusedVariable | FindingKind::DeadStore) })
+    );
+}
