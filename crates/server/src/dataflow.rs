@@ -48,8 +48,14 @@ fn clamp_input(mut input: DataflowInput) -> DataflowInput {
 /// to `MAX_MAX_FILES`. An explicit oversized value is also clamped. Shared by
 /// `/dataflow/analyze`, `/search/scoped`, `/search/structural`, and
 /// `/dataflow/taint` so every walk-based endpoint applies the same ceiling.
-pub(crate) fn clamp_max_files(max_files: Option<usize>) -> Option<usize> {
+pub fn clamp_max_files(max_files: Option<usize>) -> Option<usize> {
     Some(max_files.unwrap_or(MAX_MAX_FILES).min(MAX_MAX_FILES))
+}
+
+/// Analyze a local tree with the HTTP input limits, skipping the cache and
+/// its fingerprint walk. The caller owns scheduling for this blocking call.
+pub fn analyze_once(input: DataflowInput) -> Result<DataflowResponse> {
+    analyze_uncached(clamp_input(input))
 }
 
 pub async fn handle(

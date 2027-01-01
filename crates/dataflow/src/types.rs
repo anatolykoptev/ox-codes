@@ -200,7 +200,8 @@ pub struct PackageVariableReader {
     pub line: usize, // 1-indexed
 }
 
-fn default_max_results() -> usize {
+/// Default finding budget for dataflow requests.
+pub fn default_max_results() -> usize {
     100
 }
 

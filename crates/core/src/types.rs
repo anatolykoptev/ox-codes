@@ -242,7 +242,8 @@ pub enum Format {
 fn default_context_lines() -> usize {
     2
 }
-fn default_max_results() -> usize {
+/// Default result budget for search and rewrite requests.
+pub fn default_max_results() -> usize {
     50
 }
 fn default_max_files() -> Option<usize> {
