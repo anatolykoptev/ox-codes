@@ -206,9 +206,18 @@ mod tests {
             json["package_variables"][0]["readers"][0]["file"],
             "view.py"
         );
-        assert_eq!(json["total_findings"], 1);
-        assert_eq!(json["findings"][0]["variable"], "value");
-        assert_eq!(json["findings"][0]["span"]["start_line"], 3);
+        // Constant values are also findings, including for the imported binding.
+        let warnings: Vec<_> = json["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["severity"] == "warning")
+            .collect();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0]["file"], "settings.py");
+        assert_eq!(warnings[0]["variable"], "value");
+        assert_eq!(warnings[0]["kind"], "dead_store");
+        assert_eq!(warnings[0]["span"]["start_line"], 3);
     }
 
     #[test]
