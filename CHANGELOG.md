@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.6](https://github.com/anatolykoptev/ox-codes/compare/v0.1.5...v0.1.6) (2027-01-02)
+
+
+### Added
+
+* **cli:** analyze Go and Python and preview structural rewrites locally ([#102](https://github.com/anatolykoptev/ox-codes/issues/102)) ([4991cfa](https://github.com/anatolykoptev/ox-codes/commit/4991cfaefb82be2b079feae91b2efab65d13f7e8))
+
 ## [0.1.5](https://github.com/anatolykoptev/ox-codes/compare/v0.1.4...v0.1.5) (2026-12-26)
 
 
