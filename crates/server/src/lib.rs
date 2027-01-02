@@ -7,6 +7,7 @@ mod structural;
 mod taint;
 mod walk_guard;
 
+pub use dataflow::{analyze_once, clamp_max_files};
 pub use dataflow_cache::DataflowCache;
 
 use axum::{

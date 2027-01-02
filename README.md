@@ -4,7 +4,7 @@
 [![Rust 1.97+](https://img.shields.io/badge/rust-1.97%2B-orange.svg)](https://www.rust-lang.org)
 [![Docker ready](https://img.shields.io/badge/docker-ready-2496ED.svg)](Dockerfile)
 
-Code search and structural rewrite as an HTTP service. Wraps [ripgrep](https://github.com/BurntSushi/ripgrep), [tree-sitter](https://tree-sitter.github.io), and [ast-grep](https://ast-grep.github.io) behind one JSON API, plus an intraprocedural dataflow engine on top.
+Analyze local code and preview structural edits from the command line. The HTTP service also offers code search, cached analysis and explicit write access for rewrites. Both interfaces use the same engines built on [ripgrep](https://github.com/BurntSushi/ripgrep), [tree-sitter](https://tree-sitter.github.io) and [ast-grep](https://ast-grep.github.io).
 
 ## Why use it
 
@@ -17,12 +17,30 @@ Code search and structural rewrite as an HTTP service. Wraps [ripgrep](https://g
 
 ## Quick start
 
+### Local commands
+
+```sh
+cargo install ox-codes --locked
+ox-codes analyze --language go ./pkg
+ox-codes analyze --language python .
+ox-codes rewrite -l python -p 'print($X)' -r 'log($X)' . | jq -r '.files[].diff'
+```
+
+Both commands scan a directory (the current directory by default) and print one JSON response. They run once without starting a server or maintaining a cache. Invalid input exits with a nonzero status and a diagnostic on stderr. A successful scan can include findings.
+
+* `analyze` returns the [dataflow response](docs/API.md) for Go or Python. Check `package_variables` for reads in other files. An unobserved variable may still have callers outside the scan.
+* `rewrite` previews a structural pattern (`--pattern`) and replacement (`--rewrite`). It leaves files unchanged and has no `--apply` option. Quote both arguments to keep the shell from expanding captures. Review the resulting diff and test edits before applying them elsewhere.
+
+Use `--file-glob` and `--exclude-glob` to narrow the scan, or `--max-files` and `--max-results` to set a budget. The [API limits](docs/API.md) also apply here. Rewrite checks the match budget after each file. Inspect `files_truncated` and the relevant `truncated`, `package_variables_truncated`, `matches_truncated` or `rejected` fields before drawing conclusions from a partial scan.
+
+### HTTP service
+
 ```sh
 git clone https://github.com/anatolykoptev/ox-codes
 cd ox-codes
 make build   # cargo build --workspace  (requires Rust 1.97+)
 make test    # cargo test --workspace
-cargo run -p ox-codes -- --port 8902   # start the HTTP service
+cargo run -p ox-codes -- serve --port 8902   # start the HTTP service
 ```
 
 Then send a search request:
