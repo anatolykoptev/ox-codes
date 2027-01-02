@@ -211,7 +211,8 @@ Structural search-and-replace using the same pattern grammar as `/search/structu
 | `rewrite` | string | **required** | Replacement template (uses same `$WILDCARD` captures) |
 | `language` | string | **required** | Language for AST parsing |
 | `apply` | bool | `false` | When `true`, write changes atomically to disk |
-| `max_results` | int | `50` | Cap on total matches |
+| `max_results` | int | `50` | Stop after the file that reaches the match budget. The last file can take the total over the budget. |
+| `max_files` | int | `2000` | Limit files walked. The API caps the value at `10000` and uses that ceiling for explicit JSON `null`. |
 | `file_glob` | string | `null` | Include-only glob |
 | `exclude_glob` | string | `null` | Exclude glob |
 
@@ -297,11 +298,11 @@ Static dataflow analysis: dead stores, unused variables, constant-value propagat
 | `root` | string | **required** | Directory to analyze |
 | `language` | string | **required** | `"go"` or `"python"` |
 | `max_results` | int | `100` | Cap on findings returned (server-side max `1000`) |
-| `max_files` | int | `null` | Cap on files walked; `null` → server-side max `10000` |
+| `max_files` | int | `2000` | Limit files walked. The API caps the value at `10000` and uses that ceiling for explicit JSON `null`. |
 | `file_glob` | string | `null` | Include-only glob |
 | `exclude_glob` | string | `null` | Exclude glob |
 
-**Server-side clamping**: `max_results` is clamped to `1000` and `max_files` is clamped to `10000` (an explicit `null` is treated as `10000`). Without this, a caller can request unbounded findings or force a full-repo walk on arbitrarily large repos.
+Omitting `max_files` uses the default in the table. The example above requests the ceiling explicitly.
 
 ### Response
 
